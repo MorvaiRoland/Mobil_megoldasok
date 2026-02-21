@@ -1,10 +1,12 @@
 package com.example.my_dashboard
 
 import android.Manifest
+import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.view.animation.OvershootInterpolator
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -39,8 +41,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -127,20 +131,33 @@ fun MainShell(viewModel: DashboardViewModel) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
-    // Quick Add Sheet Állapot
-    var showQuickAddSheet by remember { mutableStateOf(false) }
+    // TÖKÉLETES MEGOLDÁS: A SharedPreferences-t szinkronban olvassuk ki,
+    // így a NavHost azonnal tudja, melyik képernyővel kell indulnia (nincs try-catch hiba!)
+    val sharedPrefs = remember { context.getSharedPreferences("DashboardPrefs", Context.MODE_PRIVATE) }
+    val isOnboardingDone = sharedPrefs.getBoolean("onboarding_done", false)
+    val startRoute = if (isOnboardingDone) Screen.Splash.route else "onboarding"
 
-    // Konfetti Állapot
+    var showQuickAddSheet by remember { mutableStateOf(false) }
     var confettiTrigger by remember { mutableStateOf(0) }
+
     LaunchedEffect(Unit) {
         viewModel.init(context)
-        viewModel.triggerConfetti.collect {
-            confettiTrigger++
-        }
+        viewModel.triggerConfetti.collect { confettiTrigger++ }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        NavHost(navController = navController, startDestination = Screen.Splash.route, modifier = Modifier.fillMaxSize()) {
+        NavHost(navController = navController, startDestination = startRoute, modifier = Modifier.fillMaxSize()) {
+
+            composable("onboarding") {
+                OnboardingScreen(onFinish = {
+                    // JAVÍTVA: Közvetlenül ide mentjük az állapotot, hogy végzett az onboardinggal!
+                    sharedPrefs.edit().putBoolean("onboarding_done", true).apply()
+                    navController.navigate(Screen.Splash.route) {
+                        popUpTo("onboarding") { inclusive = true }
+                    }
+                })
+            }
+
             composable(Screen.Splash.route) { SplashScreen(navController) }
             composable(Screen.Home.route) { HomeScreen(viewModel) }
             composable(Screen.Market.route) { MarketScreen(viewModel) }
@@ -150,10 +167,8 @@ fun MainShell(viewModel: DashboardViewModel) {
             composable(Screen.Settings.route) { SettingsScreen(viewModel) }
         }
 
-        // --- EXTRA 1: FIZIKAI KONFETTI RENDSZER ---
         ConfettiParticleSystem(confettiTrigger)
 
-        // --- EXTRA 2: QUICK ADD BOTTOM SHEET ---
         if (showQuickAddSheet) {
             QuickAddBottomSheet(
                 onDismiss = { showQuickAddSheet = false },
@@ -162,19 +177,17 @@ fun MainShell(viewModel: DashboardViewModel) {
             )
         }
 
-        if (currentRoute != Screen.Splash.route) {
-            PremiumBottomBar(
-                navController = navController,
-                onQuickAddClick = { showQuickAddSheet = true },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
+        AnimatedVisibility(
+            visible = currentRoute != null && currentRoute != Screen.Splash.route && currentRoute != "onboarding",
+            enter = slideInVertically(initialOffsetY = { it }, animationSpec = tween(800, delayMillis = 400, easing = FastOutSlowInEasing)) + fadeIn(tween(800, delayMillis = 400)),
+            exit = fadeOut(tween(300)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            PremiumBottomBar(navController = navController, onQuickAddClick = { showQuickAddSheet = true }, modifier = Modifier)
         }
     }
 }
 
-// ==========================================
-// PRÉMIUM BOTTOM BAR (HIBÁK JAVÍTVA A for CIKLUSSAL)
-// ==========================================
 @Composable
 fun PremiumBottomBar(navController: NavHostController, onQuickAddClick: () -> Unit, modifier: Modifier) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -187,38 +200,294 @@ fun PremiumBottomBar(navController: NavHostController, onQuickAddClick: () -> Un
         modifier = modifier.padding(bottom = 32.dp, start = 16.dp, end = 16.dp).fillMaxWidth().clip(RoundedCornerShape(40.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)).border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f), RoundedCornerShape(40.dp)).padding(horizontal = 8.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
     ) {
-        // Bal Oldal - Natív FOR ciklus használata Composable hibák elkerülésére
         for ((screen, icon, label) in leftItems) {
-            val isSelected = currentRoute == screen.route
-            val bgColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary.copy(0.15f) else Color.Transparent, tween(300), label = "")
-            val contentColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(0.4f), tween(300), label = "")
-
-            Box(modifier = Modifier.clip(CircleShape).background(bgColor).clickable { navController.navigate(screen.route) { popUpTo(navController.graph.startDestinationId) { saveState = true }; launchSingleTop = true; restoreState = true } }.padding(12.dp)) {
-                Icon(icon, null, tint = contentColor, modifier = Modifier.size(24.dp))
-            }
+            BottomBarIcon(screen, icon, currentRoute, navController)
         }
 
-        // QUICK ADD FAB KÖZÉPEN
         Box(modifier = Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { onQuickAddClick() }, contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.Add, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(28.dp))
         }
 
-        // Jobb Oldal - Natív FOR ciklus
         for ((screen, icon, label) in rightItems) {
-            val isSelected = currentRoute == screen.route
-            val bgColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary.copy(0.15f) else Color.Transparent, tween(300), label = "")
-            val contentColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(0.4f), tween(300), label = "")
+            BottomBarIcon(screen, icon, currentRoute, navController)
+        }
+    }
+}
 
-            Box(modifier = Modifier.clip(CircleShape).background(bgColor).clickable { navController.navigate(screen.route) { popUpTo(navController.graph.startDestinationId) { saveState = true }; launchSingleTop = true; restoreState = true } }.padding(12.dp)) {
-                Icon(icon, null, tint = contentColor, modifier = Modifier.size(24.dp))
+@Composable
+fun BottomBarIcon(screen: Screen, icon: ImageVector, currentRoute: String?, navController: NavHostController) {
+    val isSelected = currentRoute == screen.route
+    val bgColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary.copy(0.15f) else Color.Transparent, tween(300), label = "bgAnim")
+    val contentColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(0.4f), tween(300), label = "colorAnim")
+
+    Box(modifier = Modifier.clip(CircleShape).background(bgColor).clickable {
+        navController.navigate(screen.route) { popUpTo(navController.graph.startDestinationId) { saveState = true }; launchSingleTop = true; restoreState = true }
+    }.padding(12.dp)) {
+        Icon(icon, null, tint = contentColor, modifier = Modifier.size(24.dp))
+    }
+}
+
+// ==========================================
+// 2. PIAC (MARKET) SCREEN - SHARED ELEMENT ANIMÁCIÓKKAL
+// ==========================================
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun MarketScreen(viewModel: DashboardViewModel) {
+    val uiState by viewModel.uiState.collectAsState()
+
+    // Állapot, ami tárolja, hogy melyik kártya van éppen kinyitva
+    var selectedCoin by remember { mutableStateOf<CryptoResponse?>(null) }
+
+    // Vissza gomb figyelése: Ha nyitva van egy kártya, a telefon "Vissza" gombja bezárja!
+    BackHandler(enabled = selectedCoin != null) {
+        selectedCoin = null
+    }
+
+    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = selectedCoin,
+            label = "crypto_shared_transition"
+        ) { targetCoin ->
+            if (targetCoin == null) {
+                // --- LISTANÉZET ---
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Spacer(Modifier.height(64.dp))
+                    Text("Piac", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.padding(horizontal = 24.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
+                    when (val state = uiState) {
+                        is DashboardUiState.Success -> {
+                            LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 140.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                items(state.crypto, key = { it.id }) { coin ->
+                                    PremiumMarketListItem(
+                                        coin = coin,
+                                        sharedTransitionScope = this@SharedTransitionLayout,
+                                        animatedVisibilityScope = this@AnimatedContent,
+                                        onClick = { selectedCoin = coin }
+                                    )
+                                }
+                            }
+                        }
+                        else -> Box(Modifier.fillMaxSize()) { CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary) }
+                    }
+                }
+            } else {
+                // --- KINYITOTT RÉSZLETES NÉZET ---
+                CryptoDetailView(
+                    coin = targetCoin,
+                    sharedTransitionScope = this@SharedTransitionLayout,
+                    animatedVisibilityScope = this@AnimatedContent,
+                    onBack = { selectedCoin = null }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun PremiumMarketListItem(
+    coin: CryptoResponse,
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
+    onClick: () -> Unit
+) {
+    val isPos = coin.price_change_percentage_24h >= 0
+    with(sharedTransitionScope) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .sharedBounds(
+                    rememberSharedContentState(key = "card-${coin.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds()
+                )
+                .clickable { onClick() },
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        ) {
+            Row(modifier = Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                AsyncImage(
+                    model = coin.image,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .sharedElement(
+                            rememberSharedContentState(key = "image-${coin.id}"),
+                            animatedVisibilityScope = animatedVisibilityScope
+                        )
+                )
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = coin.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.sharedBounds(
+                            rememberSharedContentState(key = "name-${coin.id}"),
+                            animatedVisibilityScope = animatedVisibilityScope
+                        )
+                    )
+                    Text(coin.symbol.uppercase(), color = MaterialTheme.colorScheme.onSurface.copy(0.5f))
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "${coin.current_price.toInt()} Ft",
+                        fontWeight = FontWeight.Black,
+                        fontSize = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.sharedBounds(
+                            rememberSharedContentState(key = "price-${coin.id}"),
+                            animatedVisibilityScope = animatedVisibilityScope
+                        )
+                    )
+                    Text("${if(isPos) "+" else ""}${String.format("%.2f", coin.price_change_percentage_24h)}%", color = if(isPos) Color(0xFF66BB6A) else Color(0xFFEF5350), fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
 }
 
 // ==========================================
-// QUICK ADD BOTTOM SHEET
+// RÉSZLETES NÉZET: Kripto Vonaldiagrammal
 // ==========================================
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun CryptoDetailView(
+    coin: CryptoResponse,
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
+    onBack: () -> Unit
+) {
+    val isPos = coin.price_change_percentage_24h >= 0
+    val trendColor = if (isPos) Color(0xFF66BB6A) else Color(0xFFEF5350)
+
+    with(sharedTransitionScope) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                // A háttér maga is animálódik a kártyából a teljes képernyőre!
+                .sharedBounds(
+                    rememberSharedContentState(key = "card-${coin.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds()
+                )
+                .background(MaterialTheme.colorScheme.surface)
+        ) {
+            Spacer(modifier = Modifier.height(48.dp))
+
+            // Felső sor: Vissza gomb és ikon
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.background(MaterialTheme.colorScheme.onSurface.copy(0.1f), CircleShape)) {
+                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Vissza", tint = MaterialTheme.colorScheme.onSurface)
+                }
+                Spacer(Modifier.weight(1f))
+                AsyncImage(
+                    model = coin.image,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .sharedElement(
+                            rememberSharedContentState(key = "image-${coin.id}"),
+                            animatedVisibilityScope = animatedVisibilityScope
+                        )
+                )
+            }
+
+            Spacer(Modifier.height(32.dp))
+
+            // Szöveges adatok
+            Column(modifier = Modifier.padding(horizontal = 24.dp)) {
+                Text(
+                    text = coin.name,
+                    style = MaterialTheme.typography.displayMedium,
+                    fontWeight = FontWeight.Black,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.sharedBounds(
+                        rememberSharedContentState(key = "name-${coin.id}"),
+                        animatedVisibilityScope = animatedVisibilityScope
+                    )
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "${coin.current_price.toInt()} Ft",
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.sharedBounds(
+                        rememberSharedContentState(key = "price-${coin.id}"),
+                        animatedVisibilityScope = animatedVisibilityScope
+                    )
+                )
+                Text(
+                    text = "${if(isPos) "+" else ""}${String.format("%.2f", coin.price_change_percentage_24h)}% ma",
+                    color = trendColor,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(Modifier.height(48.dp))
+
+            // ANIMÁLT VONALDIAGRAM (MOCK)
+            AnimatedLineChart(trendColor)
+        }
+    }
+}
+
+@Composable
+fun AnimatedLineChart(trendColor: Color) {
+    val animationProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        animationProgress.animateTo(1f, animationSpec = tween(1500, easing = FastOutSlowInEasing))
+    }
+
+    Canvas(modifier = Modifier.fillMaxWidth().height(250.dp)) {
+        val points = listOf(
+            Offset(0f, size.height * 0.8f),
+            Offset(size.width * 0.2f, size.height * 0.6f),
+            Offset(size.width * 0.4f, size.height * 0.7f),
+            Offset(size.width * 0.6f, size.height * 0.3f),
+            Offset(size.width * 0.8f, size.height * 0.4f),
+            Offset(size.width, size.height * 0.1f)
+        )
+
+        val path = Path()
+        path.moveTo(points.first().x, points.first().y)
+
+        for (i in 0 until points.size - 1) {
+            val p1 = points[i]
+            val p2 = points[i + 1]
+            path.cubicTo(
+                (p1.x + p2.x) / 2, p1.y,
+                (p1.x + p2.x) / 2, p2.y,
+                p2.x, p2.y
+            )
+        }
+
+        // Animated draw using native clip rect
+        clipRect(right = size.width * animationProgress.value) {
+            // Rajzoljuk be a vonalat
+            drawPath(path = path, color = trendColor, style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round))
+
+            // Rajzoljuk meg az átmenetes (gradient) kitöltést a vonal alatt
+            path.lineTo(size.width, size.height)
+            path.lineTo(0f, size.height)
+            path.close()
+            drawPath(
+                path = path,
+                brush = Brush.verticalGradient(listOf(trendColor.copy(alpha = 0.4f), Color.Transparent))
+            )
+        }
+    }
+}
+
+// ==========================================
+// TÖBBI KÉPERNYŐ (Home, Tasks, Expenses, stb. változatlanul gyönyörű)
+// ==========================================
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuickAddBottomSheet(onDismiss: () -> Unit, onAddTask: (String) -> Unit, onAddExpense: (String, Int) -> Unit) {
@@ -262,9 +531,6 @@ fun QuickAddBottomSheet(onDismiss: () -> Unit, onAddTask: (String) -> Unit, onAd
     }
 }
 
-// ==========================================
-// KONFETTI RÉSZECSKERENDSZER (toInt() JAVÍTÁSSAL)
-// ==========================================
 class Particle(var x: Float, var y: Float, var vx: Float, var vy: Float, val color: Color, var rot: Float, var rotS: Float)
 
 @Composable
@@ -305,9 +571,6 @@ fun ConfettiParticleSystem(trigger: Int) {
     }
 }
 
-// ==========================================
-// 0. SPLASH SCREEN
-// ==========================================
 @Composable
 fun SplashScreen(navController: NavHostController) {
     val scale = remember { Animatable(0.5f) }
@@ -331,9 +594,6 @@ fun SplashScreen(navController: NavHostController) {
     }
 }
 
-// ==========================================
-// 1. HOME SCREEN
-// ==========================================
 @Composable
 fun HomeScreen(viewModel: DashboardViewModel) {
     val context = LocalContext.current
@@ -346,25 +606,42 @@ fun HomeScreen(viewModel: DashboardViewModel) {
         try { fusedLocationClient.lastLocation.addOnSuccessListener { loc -> loc?.let { viewModel.loadByLocation(it.latitude, it.longitude) } } } catch (e: SecurityException) {}
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Spacer(Modifier.height(48.dp))
-        AnimatedProfileBar()
-        Spacer(Modifier.height(8.dp))
-        ModernSearchBar(query = searchQuery, onQueryChange = { viewModel.onSearchQueryChanged(it) }, onSearch = { viewModel.searchCity() }, onGpsClick = { locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) })
+    val isDark = viewModel.themeMode.collectAsState().value == ThemeMode.DARK || (viewModel.themeMode.collectAsState().value == ThemeMode.SYSTEM && isSystemInDarkTheme())
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            when (val state = uiState) {
-                is DashboardUiState.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary)
-                is DashboardUiState.Error -> Text(state.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.align(Alignment.Center).padding(16.dp))
-                is DashboardUiState.Success -> {
-                    LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 140.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                        item { SmartAssistantCard(viewModel) }
-                        item { PremiumWeatherWidget(state.weather, viewModel.themeMode.collectAsState().value == ThemeMode.DARK || (viewModel.themeMode.collectAsState().value == ThemeMode.SYSTEM && isSystemInDarkTheme())) }
-                        item { ModernForecastRow(state.forecast) }
-                        item { CryptoTicker(state.crypto) }
-                        item { ModernNewsSelector(isHungarian) { viewModel.toggleLanguage() } }
-                        items(state.news) { article -> PremiumNewsCard(article) { article.url?.let { uriHandler.openUri(it) } } }
-                    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 48.dp, bottom = 140.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp)
+    ) {
+        item {
+            Column {
+                AnimatedProfileBar()
+                Spacer(Modifier.height(8.dp))
+                ModernSearchBar(
+                    query = searchQuery,
+                    onQueryChange = { viewModel.onSearchQueryChanged(it) },
+                    onSearch = { viewModel.searchCity() },
+                    onGpsClick = { locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
+                )
+            }
+        }
+
+        when (val state = uiState) {
+            is DashboardUiState.Loading -> {
+                item { Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary) } }
+            }
+            is DashboardUiState.Error -> {
+                item { Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) { Text(state.message, color = MaterialTheme.colorScheme.error) } }
+            }
+            is DashboardUiState.Success -> {
+                item { Box(Modifier.padding(horizontal = 24.dp)) { SmartAssistantCard(viewModel) } }
+                item { Box(Modifier.padding(horizontal = 24.dp)) { PremiumWeatherWidget(state.weather, isDark) } }
+                item { Box(Modifier.padding(horizontal = 24.dp)) { ModernForecastRow(state.forecast) } }
+                item { Box(Modifier.padding(horizontal = 24.dp)) { CryptoTicker(state.crypto) } }
+                item { Box(Modifier.padding(horizontal = 24.dp)) { ModernNewsSelector(isHungarian) { viewModel.toggleLanguage() } } }
+
+                items(state.news) { article ->
+                    Box(Modifier.padding(horizontal = 24.dp)) { PremiumNewsCard(article) { article.url?.let { uriHandler.openUri(it) } } }
                 }
             }
         }
@@ -414,30 +691,6 @@ fun SmartAssistantCard(viewModel: DashboardViewModel) {
     }
 }
 
-// ==========================================
-// 2. MARKET SCREEN
-// ==========================================
-@Composable
-fun MarketScreen(viewModel: DashboardViewModel) {
-    val uiState by viewModel.uiState.collectAsState()
-    Column(modifier = Modifier.fillMaxSize()) {
-        Spacer(Modifier.height(64.dp))
-        Text("Piac", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.padding(horizontal = 24.dp))
-        Spacer(modifier = Modifier.height(16.dp))
-        when (val state = uiState) {
-            is DashboardUiState.Success -> {
-                LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 140.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    items(state.crypto) { coin -> PremiumMarketListItem(coin) }
-                }
-            }
-            else -> Box(Modifier.fillMaxSize()) { CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary) }
-        }
-    }
-}
-
-// ==========================================
-// 3. TASKS SCREEN
-// ==========================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TasksScreen(viewModel: DashboardViewModel) {
@@ -469,6 +722,8 @@ fun PomodoroTimerCard(viewModel: DashboardViewModel) {
     var isRunning by remember { mutableStateOf(false) }
     val animatedProgress by animateFloatAsState(targetValue = timeLeft.toFloat() / totalTime.toFloat(), animationSpec = tween(1000, easing = LinearEasing), label = "")
 
+    val primaryColor = MaterialTheme.colorScheme.primary
+
     LaunchedEffect(isRunning) {
         if (isRunning) {
             while (timeLeft > 0) { delay(1000L); timeLeft-- }
@@ -485,7 +740,7 @@ fun PomodoroTimerCard(viewModel: DashboardViewModel) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp).fillMaxWidth()) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.size(160.dp)) {
                     Canvas(modifier = Modifier.size(160.dp)) { drawArc(color = Color.Gray.copy(0.2f), startAngle = 0f, sweepAngle = 360f, useCenter = false, style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)) }
-                    Canvas(modifier = Modifier.size(160.dp)) { drawArc(color = MaterialTheme.colorScheme.primary, startAngle = -90f, sweepAngle = 360f * animatedProgress, useCenter = false, style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)) }
+                    Canvas(modifier = Modifier.size(160.dp)) { drawArc(color = primaryColor, startAngle = -90f, sweepAngle = 360f * animatedProgress, useCenter = false, style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)) }
                     Text("$minutes:$seconds", style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
                 }
                 Spacer(Modifier.height(24.dp))
@@ -507,9 +762,6 @@ fun EmptyStateView(icon: ImageVector, message: String) {
     }
 }
 
-// ==========================================
-// 4. EXPENSES SCREEN
-// ==========================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExpensesScreen(viewModel: DashboardViewModel) {
@@ -567,9 +819,6 @@ fun AnimatedDonutChart(expenses: List<Expense>) {
     }
 }
 
-// ==========================================
-// 5. GOALS SCREEN
-// ==========================================
 @Composable
 fun GoalsScreen(viewModel: DashboardViewModel) {
     val waterGoal by viewModel.waterGoal.collectAsState()
@@ -590,9 +839,6 @@ fun GoalsScreen(viewModel: DashboardViewModel) {
     }
 }
 
-// ==========================================
-// 6. SETTINGS SCREEN
-// ==========================================
 @Composable
 fun SettingsScreen(viewModel: DashboardViewModel) {
     val currentTheme by viewModel.themeMode.collectAsState()
@@ -664,9 +910,6 @@ fun PremiumThemeOptionRow(label: String, selected: Boolean, onClick: () -> Unit)
     }
 }
 
-// ==========================================
-// TÖKÉLETES TÖMÖR KOMPONENSEK & ÉLŐ IDŐJÁRÁS ANIMÁCIÓ
-// ==========================================
 @Composable
 fun PremiumCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Card(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) { content() }
@@ -681,8 +924,8 @@ fun SwipeBackground(dismissState: SwipeToDismissBoxState) {
 
 @Composable
 fun PremiumWeatherWidget(weather: WeatherResponse, isDarkThemeActive: Boolean) {
-    val condition = weather.weather[0].main.lowercase(Locale.getDefault())
-    val gradient = if (isDarkThemeActive) Brush.linearGradient(listOf(Color(0xFF1E1E24), Color(0xFF0A0A0C))) else { val isDay = weather.weather[0].icon.contains("d"); if (isDay) Brush.linearGradient(listOf(Color(0xFF4FC3F7), Color(0xFF0288D1))) else Brush.linearGradient(listOf(Color(0xFF283593), Color(0xFF000000))) }
+    val condition = weather.weather.firstOrNull()?.main?.lowercase(Locale.getDefault()) ?: "clear"
+    val gradient = if (isDarkThemeActive) Brush.linearGradient(listOf(Color(0xFF1E1E24), Color(0xFF0A0A0C))) else { val isDay = weather.weather.firstOrNull()?.icon?.contains("d") == true; if (isDay) Brush.linearGradient(listOf(Color(0xFF4FC3F7), Color(0xFF0288D1))) else Brush.linearGradient(listOf(Color(0xFF283593), Color(0xFF000000))) }
 
     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(32.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)), elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)) {
         Box(Modifier.background(gradient)) {
@@ -693,7 +936,8 @@ fun PremiumWeatherWidget(weather: WeatherResponse, isDarkThemeActive: Boolean) {
                         Text(weather.name, style = MaterialTheme.typography.titleLarge, color = Color.White.copy(0.7f), fontWeight = FontWeight.Medium)
                         Text("${weather.main.temp.toInt()}°", fontSize = 64.sp, color = if(isDarkThemeActive) PremiumGold else Color.White, fontWeight = FontWeight.Black)
                     }
-                    AsyncImage(model = "https://openweathermap.org/img/wn/${weather.weather[0].icon}@4x.png", contentDescription = null, modifier = Modifier.size(100.dp))
+                    val iconCode = weather.weather.firstOrNull()?.icon ?: "01d"
+                    AsyncImage(model = "https://openweathermap.org/img/wn/${iconCode}@4x.png", contentDescription = null, modifier = Modifier.size(100.dp))
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -805,24 +1049,6 @@ fun PremiumNewsCard(art: Article, onClick: () -> Unit) {
 }
 
 @Composable
-fun PremiumMarketListItem(coin: CryptoResponse) {
-    val isPos = coin.price_change_percentage_24h >= 0
-    PremiumCard {
-        Row(modifier = Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(model = coin.image, contentDescription = null, modifier = Modifier.size(42.dp)); Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(coin.name, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
-                Text(coin.symbol.uppercase(), color = MaterialTheme.colorScheme.onSurface.copy(0.5f))
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text("${coin.current_price.toInt()} Ft", fontWeight = FontWeight.Black, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
-                Text("${if(isPos) "+" else ""}${String.format("%.2f", coin.price_change_percentage_24h)}%", color = if(isPos) Color(0xFF66BB6A) else Color(0xFFEF5350), fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-@Composable
 fun ModernSearchBar(query: String, onQueryChange: (String) -> Unit, onSearch: () -> Unit, onGpsClick: () -> Unit) {
     val kb = LocalSoftwareKeyboardController.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -842,7 +1068,7 @@ fun ModernForecastRow(forecast: ForecastResponse) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp).fillMaxWidth()) {
                         Text(formatForecastTime(item.dt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(0.6f), fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))
-                        AsyncImage(model = "https://openweathermap.org/img/wn/${item.weather[0].icon}@2x.png", contentDescription = null, modifier = Modifier.size(40.dp))
+                        AsyncImage(model = "https://openweathermap.org/img/wn/${item.weather.firstOrNull()?.icon ?: "01d"}@2x.png", contentDescription = null, modifier = Modifier.size(40.dp))
                         Spacer(Modifier.height(4.dp))
                         Text("${item.main.temp.toInt()}°", fontWeight = FontWeight.Black, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
                     }
@@ -870,7 +1096,6 @@ fun CryptoTicker(cryptos: List<CryptoResponse>) {
 @Composable
 fun ModernNewsSelector(isHun: Boolean, onToggle: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface).border(1.dp, MaterialTheme.colorScheme.onSurface.copy(0.1f), CircleShape)) {
-        // Natív Composable elemek a lambda helyett, hogy megelőzzük a compiler scope hibákat!
         Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).background(if(!isHun) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { if(isHun) onToggle() }, Alignment.Center) {
             Text("Külföld", color = if(!isHun) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(0.6f), fontWeight = FontWeight.Bold)
         }

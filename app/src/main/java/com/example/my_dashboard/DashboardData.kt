@@ -12,7 +12,7 @@ import retrofit2.http.Query as RetrofitQuery
 // ==========================================
 data class WeatherResponse(val main: MainStats, val weather: List<WeatherDescription>, val name: String, val wind: WindStats, val sys: SysStats)
 data class MainStats(val temp: Double, val feels_like: Double, val humidity: Int, val pressure: Int)
-data class WeatherDescription(val description: String, val icon: String)
+data class WeatherDescription(val main: String, val description: String, val icon: String)
 data class WindStats(val speed: Double)
 data class SysStats(val sunrise: Long, val sunset: Long, val country: String)
 
